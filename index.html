@@ -278,8 +278,13 @@
   var lastSn = -1;
   var finalBuffer = "";
   var translateTimer = null;
+  var ttsSpeaking = false;
+  var sessionFinalDone = false;
+  var speakToken = 0;
+  var cachedVoice = { zh: null, en: null };
 
   function onPcm(pcm) {
+    if (ttsSpeaking) return;
     if (ws && ws.readyState === 1 && sessionActive) {
       ws.send(JSON.stringify({
         common: { app_id: XF.appid },
@@ -296,6 +301,7 @@
       ws.binaryType = "arraybuffer";
       ws.onopen = function () {
         sessionActive = true;
+        sessionFinalDone = false;
         ws.send(JSON.stringify({
           common: { app_id: XF.appid },
           business: { language: langConf().src, domain: "iat", accent: "mandarin", dwa: "wpgs" },
@@ -315,9 +321,9 @@
       };
       ws.onclose = function () {
         sessionActive = false;
-        // 连续模式：会话结束（静音/超时）后自动续听
-        if (state.mode === "continuous" && keepListening) {
-          setTimeout(function () { if (keepListening) openSession(); }, 400);
+        // 连续模式：会话结束（静音/超时）后自动续听（朗读时暂停，避免话筒录到喇叭声音）
+        if (state.mode === "continuous" && keepListening && !ttsSpeaking) {
+          setTimeout(function () { if (keepListening && !ttsSpeaking) openSession(); }, 400);
         } else if (!keepListening) {
           state.listening = false;
           updateMicBtn();
@@ -352,7 +358,9 @@
       }, 1000);
     }
     if (res.data.status === 2) {
-      // 会话最后结果
+      // 会话最后结果（同一会话只处理一次，避免重复朗读）
+      if (sessionFinalDone) return;
+      sessionFinalDone = true;
       if (interimText.trim()) {
         finalBuffer = interimText;
         showSource(finalBuffer);
@@ -416,14 +424,52 @@
     return neutral || maleFallback;
   }
 
+  function findVoiceByName(name) {
+    if (!name) return null;
+    var voices = window.speechSynthesis.getVoices();
+    for (var i = 0; i < voices.length; i++) {
+      if (voices[i].name === name) return voices[i];
+    }
+    return null;
+  }
+
+  function loadVoices() {
+    var vz = pickFemaleVoice("zh");
+    var ve = pickFemaleVoice("en");
+    if (vz) cachedVoice.zh = vz.name;
+    if (ve) cachedVoice.en = ve.name;
+  }
+
+  if ("speechSynthesis" in window) {
+    window.speechSynthesis.onvoiceschanged = loadVoices;
+    loadVoices();
+    setTimeout(loadVoices, 1000);
+  }
+
   function speak(text, langKey) {
     if (!("speechSynthesis" in window)) return;
     window.speechSynthesis.cancel();
     var u = new SpeechSynthesisUtterance(text);
     u.lang = langKey === "zh" ? "zh-CN" : "en-US";
     u.rate = 1;
-    var v = pickFemaleVoice(langKey);
+    var v = findVoiceByName(cachedVoice[langKey]) || pickFemaleVoice(langKey);
     if (v) u.voice = v;
+    var token = ++speakToken;
+    ttsSpeaking = true;
+    u.onend = function () {
+      if (token !== speakToken) return;
+      ttsSpeaking = false;
+      // 朗读结束，连续模式恢复聆听
+      if (state.mode === "continuous" && keepListening && !sessionActive) {
+        setTimeout(function () {
+          if (keepListening && !ttsSpeaking) openSession();
+        }, 300);
+      }
+    };
+    u.onerror = function () {
+      if (token !== speakToken) return;
+      ttsSpeaking = false;
+    };
     window.speechSynthesis.speak(u);
   }
 
