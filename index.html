@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#0b6efd">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>同声传译 · 中英</title>
+<style>
+  :root {
+    --bg: #0f1420;
+    --card: #1a2130;
+    --card2: #222b3d;
+    --line: #2d3748;
+    --text: #eef2f7;
+    --muted: #8a93a6;
+    --accent: #3b82f6;
+    --accent2: #2563eb;
+    --good: #22c55e;
+    --bad: #ef4444;
+    --zh: #3b82f6;
+    --en: #22c55e;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+  html, body { height: 100%; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: radial-gradient(1200px 600px at 50% -10%, #1b2a4a 0%, var(--bg) 55%);
+    color: var(--text);
+    display: flex;
+    flex-direction: column;
+    min-height: 100vh;
+    padding: max(14px, env(safe-area-inset-top)) 14px max(16px, env(safe-area-inset-bottom));
+  }
+  header { text-align: center; margin-bottom: 12px; }
+  header h1 { font-size: 20px; font-weight: 700; letter-spacing: .5px; }
+  header p { font-size: 12px; color: var(--muted); margin-top: 3px; }
+
+  .row { display: flex; gap: 8px; }
+  .seg { display: flex; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 4px; flex: 1; }
+  .seg button {
+    flex: 1; border: 0; background: transparent; color: var(--muted);
+    padding: 8px 4px; border-radius: 9px; font-size: 13px; font-weight: 600; cursor: pointer;
+    transition: all .15s;
+  }
+  .seg button.on { background: var(--card2); color: var(--text); box-shadow: 0 2px 8px rgba(0,0,0,.3); }
+  .seg button.on[data-lang="zh"] { color: var(--zh); }
+  .seg button.on[data-lang="en"] { color: var(--en); }
+
+  .panel { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 12px; margin-top: 10px; }
+  .panel .tag { font-size: 11px; font-weight: 700; letter-spacing: .5px; }
+  .panel .tag.zh { color: var(--zh); }
+  .panel .tag.en { color: var(--en); }
+  .panel .txt { font-size: 17px; line-height: 1.5; min-height: 44px; margin-top: 6px; word-break: break-word; white-space: pre-wrap; }
+  .panel .txt.placeholder { color: var(--muted); font-size: 15px; }
+
+  .mic-wrap { margin-top: auto; display: flex; flex-direction: column; align-items: center; padding: 18px 0 8px; }
+  .mic-btn {
+    width: 112px; height: 112px; border-radius: 50%;
+    border: 0; cursor: pointer;
+    background: radial-gradient(circle at 35% 30%, #4f8bf7, var(--accent2));
+    color: #fff; font-size: 15px; font-weight: 700;
+    display: flex; align-items: center; justify-content: center;
+    box-shadow: 0 12px 34px rgba(59,130,246,.45);
+    transition: transform .12s, box-shadow .2s;
+    position: relative;
+  }
+  .mic-btn:active { transform: scale(.94); }
+  .mic-btn.listening {
+    background: radial-gradient(circle at 35% 30%, #f87171, #dc2626);
+    box-shadow: 0 0 0 0 rgba(239,68,68,.55);
+    animation: pulse 1.4s infinite;
+  }
+  @keyframes pulse {
+    0% { box-shadow: 0 0 0 0 rgba(239,68,68,.55); }
+    70% { box-shadow: 0 0 0 26px rgba(239,68,68,0); }
+    100% { box-shadow: 0 0 0 0 rgba(239,68,68,0); }
+  }
+  .mic-hint { font-size: 12px; color: var(--muted); margin-top: 12px; min-height: 16px; }
+
+  .tools { display: flex; gap: 10px; justify-content: center; margin-top: 6px; }
+  .tools button {
+    border: 1px solid var(--line); background: var(--card); color: var(--muted);
+    padding: 8px 14px; border-radius: 20px; font-size: 13px; cursor: pointer;
+  }
+  .tools button.on { color: var(--good); border-color: var(--good); }
+
+  .status { text-align: center; font-size: 12px; color: var(--muted); margin-top: 8px; }
+  .status b { color: var(--good); }
+
+  .foot { text-align: center; font-size: 11px; color: #55607a; margin-top: 14px; line-height: 1.5; }
+</style>
+</head>
+<body>
+  <header>
+    <h1>同声传译</h1>
+    <p>中文 ↔ 英文 · 实时语音</p>
+  </header>
+
+  <div class="row">
+    <div class="seg" id="dirSeg">
+      <button data-lang="zh" class="on" data-dir="zh2en">中 → 英</button>
+      <button data-lang="en" data-dir="en2zh">英 → 中</button>
+    </div>
+    <div class="seg" id="modeSeg">
+      <button data-mode="continuous" class="on">连续同传</button>
+      <button data-mode="push">按住说话</button>
+    </div>
+  </div>
+
+  <div class="panel" id="srcPanel">
+    <div class="tag zh" id="srcTag">原文（正在听）</div>
+    <div class="txt placeholder" id="srcText">点下方按钮开始说话…</div>
+  </div>
+
+  <div class="panel" id="dstPanel">
+    <div class="tag en" id="dstTag">译文</div>
+    <div class="txt placeholder" id="dstText">翻译结果会显示在这里</div>
+  </div>
+
+  <div class="mic-wrap">
+    <button class="mic-btn" id="micBtn">开始</button>
+    <div class="mic-hint" id="micHint">连续模式：点一下开始/停止</div>
+    <div class="tools">
+      <button id="ttsBtn" class="on">朗读译文</button>
+      <button id="clearBtn">清空</button>
+    </div>
+  </div>
+
+  <div class="status" id="status">引擎：浏览器语音识别 · 翻译：MyMemory</div>
+
+  <div class="foot">
+    在华为手机浏览器打开后，点右上角菜单「添加到桌面」即可像 App 一样使用。<br>
+    语音识别依赖系统浏览器能力，建议用 Chrome / Edge / 华为浏览器最新版。
+  </div>
+
+<script>
+(function () {
+  "use strict";
+  var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  var $ = function (id) { return document.getElementById(id); };
+
+  var dirSeg = $("dirSeg"), modeSeg = $("modeSeg");
+  var srcPanel = $("srcPanel"), dstPanel = $("dstPanel");
+  var srcTag = $("srcTag"), dstTag = $("dstTag");
+  var srcText = $("srcText"), dstText = $("dstText");
+  var micBtn = $("micBtn"), micHint = $("micHint");
+  var ttsBtn = $("ttsBtn"), clearBtn = $("clearBtn"), status = $("status");
+
+  var state = {
+    direction: "zh2en",   // zh2en | en2zh
+    mode: "continuous",   // continuous | push
+    listening: false,
+    tts: true
+  };
+
+  var recog = null;
+  var accumulated = "";      // 本段已确认的原文累计
+  var debounceTimer = null;
+
+  // ---------- 语言配置 ----------
+  function langConf() {
+    if (state.direction === "zh2en") {
+      return { src: "zh-CN", dst: "en-US", srcKey: "zh", dstKey: "en" };
+    }
+    return { src: "en-US", dst: "zh-CN", srcKey: "en", dstKey: "zh" };
+  }
+
+  function applyTags() {
+    var c = langConf();
+    srcTag.textContent = "原文 · " + (c.srcKey === "zh" ? "中文" : "英文");
+    dstTag.textContent = "译文 · " + (c.dstKey === "zh" ? "中文" : "英文");
+    srcTag.className = "tag " + c.srcKey;
+    dstTag.className = "tag " + c.dstKey;
+  }
+
+  // ---------- 翻译 ----------
+  function mymemoryPair(srcKey, dstKey) {
+    return (srcKey === "zh" ? "zh-CN" : "en") + "|" + (dstKey === "zh" ? "zh-CN" : "en");
+  }
+
+  function translate(text) {
+    if (!text || !text.trim()) return;
+    var c = langConf();
+    var url = "https://api.mymemory.translated.net/get?q=" +
+      encodeURIComponent(text) + "&langpair=" + mymemoryPair(c.srcKey, c.dstKey);
+    fetch(url)
+      .then(function (r) { return r.json(); })
+      .then(function (data) {
+        var out = data && data.responseData && data.responseData.translatedText;
+        if (out) {
+          dstText.textContent = out;
+          dstText.classList.remove("placeholder");
+          if (state.tts) speak(out, c.dst);
+        }
+      })
+      .catch(function () {
+        dstText.textContent = "（翻译请求失败，请检查网络）";
+      });
+  }
+
+  function debouncedTranslate(text) {
+    clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(function () { translate(text); }, 900);
+  }
+
+  // ---------- 语音合成 ----------
+  function speak(text, lang) {
+    if (!("speechSynthesis" in window)) return;
+    window.speechSynthesis.cancel();
+    var u = new SpeechSynthesisUtterance(text);
+    u.lang = lang;
+    u.rate = 1;
+    var voices = window.speechSynthesis.getVoices();
+    for (var i = 0; i < voices.length; i++) {
+      if (voices[i].lang && voices[i].lang.toLowerCase().indexOf(lang.toLowerCase().split("-")[0]) === 0) {
+        u.voice = voices[i]; break;
+      }
+    }
+    window.speechSynthesis.speak(u);
+  }
+
+  // ---------- 语音识别 ----------
+  function buildRecognition() {
+    var r = new SR();
+    r.lang = langConf().src;
+    r.continuous = (state.mode === "continuous");
+    r.interimResults = true;
+    r.maxAlternatives = 1;
+
+    r.onstart = function () {
+      state.listening = true;
+      micBtn.classList.add("listening");
+      micBtn.textContent = "聆听中";
+      status.innerHTML = "<b>●</b> 正在聆听…";
+    };
+
+    r.onresult = function (e) {
+      var interim = "";
+      var finalText = "";
+      for (var i = e.resultIndex; i < e.results.length; i++) {
+        var t = e.results[i][0].transcript;
+        if (e.results[i].isFinal) { finalText += t; } else { interim += t; }
+      }
+      if (finalText) {
+        accumulated += (accumulated ? " " : "") + finalText;
+        translate(accumulated);
+      }
+      var display = accumulated + (interim ? (accumulated ? " " : "") + interim : "");
+      srcText.textContent = display || "正在听…";
+      srcText.classList.remove("placeholder");
+      // 连续模式下，边听边译（用节流避免请求过频）
+      if (state.mode === "continuous" && interim) {
+        debouncedTranslate(accumulated + (accumulated ? " " : "") + interim);
+      }
+    };
+
+    r.onerror = function (e) {
+      if (e.error === "not-allowed" || e.error === "service-not-allowed") {
+        status.textContent = "未获得麦克风权限，请在浏览器设置里允许麦克风访问";
+      } else if (e.error === "no-speech") {
+        status.textContent = "没听到声音，请再试一次";
+      } else if (e.error === "network") {
+        status.textContent = "语音识别需要网络，请检查网络";
+      } else {
+        status.textContent = "识别出错：" + e.error;
+      }
+    };
+
+    r.onend = function () {
+      state.listening = false;
+      micBtn.classList.remove("listening");
+      micBtn.textContent = "开始";
+      if (state.mode === "continuous") {
+        // 连续模式若被系统自动停止，自动续听
+        if (state._autoRestart) restart();
+      } else {
+        status.textContent = "引擎：浏览器语音识别 · 翻译：MyMemory";
+      }
+    };
+
+    return r;
+  }
+
+  function start() {
+    if (!SR) {
+      status.textContent = "当前浏览器不支持语音识别，请改用 Chrome / Edge";
+      return;
+    }
+    if (!recog) recog = buildRecognition();
+    recog.lang = langConf().src;
+    recog.continuous = (state.mode === "continuous");
+    if (state.mode === "continuous") {
+      accumulated = "";
+      state._autoRestart = true;
+    }
+    try { recog.start(); } catch (err) { /* already started */ }
+  }
+
+  function stop() {
+    if (state.mode === "continuous") state._autoRestart = false;
+    if (recog) { try { recog.stop(); } catch (err) {} }
+  }
+
+  function restart() {
+    try { recog.start(); } catch (err) {}
+  }
+
+  // ---------- 交互 ----------
+  dirSeg.addEventListener("click", function (e) {
+    var b = e.target.closest("button"); if (!b) return;
+    state.direction = b.dataset.dir;
+    dirSeg.querySelectorAll("button").forEach(function (x) { x.classList.toggle("on", x === b); });
+    applyTags();
+    if (recog) recog.lang = langConf().src;
+    srcText.textContent = "点下方按钮开始说话…"; srcText.classList.add("placeholder");
+    dstText.textContent = "翻译结果会显示在这里"; dstText.classList.add("placeholder");
+    accumulated = "";
+  });
+
+  modeSeg.addEventListener("click", function (e) {
+    var b = e.target.closest("button"); if (!b) return;
+    state.mode = b.dataset.mode;
+    modeSeg.querySelectorAll("button").forEach(function (x) { x.classList.toggle("on", x === b); });
+    micHint.textContent = state.mode === "continuous" ? "连续模式：点一下开始/停止" : "按住说话：长按按钮录音，松开翻译";
+    if (state.listening) stop();
+  });
+
+  micBtn.addEventListener("pointerdown", function (e) {
+    if (state.mode === "push") { start(); }
+  });
+  micBtn.addEventListener("pointerup", function (e) {
+    if (state.mode === "push") { stop(); }
+  });
+  micBtn.addEventListener("pointerleave", function (e) {
+    if (state.mode === "push" && state.listening) { stop(); }
+  });
+  micBtn.addEventListener("click", function () {
+    if (state.mode !== "push") {
+      if (state.listening) stop(); else start();
+    }
+  });
+  // 阻止长按在移动端触发上下文菜单
+  micBtn.addEventListener("contextmenu", function (e) { e.preventDefault(); });
+
+  ttsBtn.addEventListener("click", function () {
+    state.tts = !state.tts;
+    ttsBtn.classList.toggle("on", state.tts);
+    if (!state.tts) window.speechSynthesis && window.speechSynthesis.cancel();
+  });
+
+  clearBtn.addEventListener("click", function () {
+    accumulated = "";
+    srcText.textContent = "点下方按钮开始说话…"; srcText.classList.add("placeholder");
+    dstText.textContent = "翻译结果会显示在这里"; dstText.classList.add("placeholder");
+  });
+
+  applyTags();
+})();
+</script>
+</body>
+</html>
