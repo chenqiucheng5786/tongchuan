@@ -84,6 +84,13 @@
   }
   .tools button.on { color: var(--good); border-color: var(--good); }
 
+  .voice-row { display: flex; align-items: center; justify-content: center; margin-top: 10px; }
+  .voice-label { font-size: 12px; color: var(--muted); margin-right: 8px; }
+  .voice-row select {
+    background: var(--card); color: var(--text); border: 1px solid var(--line);
+    border-radius: 8px; padding: 6px 8px; font-size: 13px; max-width: 220px;
+  }
+
   .status { text-align: center; font-size: 12px; color: var(--muted); margin-top: 8px; line-height: 1.6; }
   .status b { color: var(--good); }
 
@@ -124,6 +131,10 @@
       <button id="ttsBtn" class="on">朗读译文</button>
       <button id="clearBtn">清空</button>
     </div>
+    <div class="voice-row">
+      <span class="voice-label">朗读音色</span>
+      <select id="voiceSel"></select>
+    </div>
   </div>
 
   <div class="status" id="status">语音识别：讯飞 · 翻译：MyMemory</div>
@@ -151,7 +162,7 @@
   var srcTag = $("srcTag"), dstTag = $("dstTag");
   var srcText = $("srcText"), dstText = $("dstText");
   var micBtn = $("micBtn"), micHint = $("micHint");
-  var ttsBtn = $("ttsBtn"), clearBtn = $("clearBtn"), status = $("status");
+  var ttsBtn = $("ttsBtn"), clearBtn = $("clearBtn"), status = $("status"), voiceSel = $("voiceSel");
 
   var state = {
     direction: "zh2en",
@@ -440,11 +451,54 @@
     if (ve) cachedVoice.en = ve.name;
   }
 
-  if ("speechSynthesis" in window) {
-    window.speechSynthesis.onvoiceschanged = loadVoices;
-    loadVoices();
-    setTimeout(loadVoices, 1000);
+  function populateVoiceSel() {
+    if (!voiceSel || !("speechSynthesis" in window)) return;
+    var c = langConf();
+    var voices = window.speechSynthesis.getVoices();
+    voiceSel.innerHTML = "";
+    var auto = document.createElement("option");
+    auto.value = "";
+    auto.textContent = "自动（优先女声）";
+    voiceSel.appendChild(auto);
+    for (var i = 0; i < voices.length; i++) {
+      var v = voices[i];
+      if (!v.lang || v.lang.toLowerCase().indexOf(c.dstKey) !== 0) continue;
+      var opt = document.createElement("option");
+      opt.value = v.name;
+      opt.textContent = v.name + "（" + v.lang + "）";
+      voiceSel.appendChild(opt);
+    }
+    var saved = "";
+    try { saved = localStorage.getItem("tc_voice_" + c.dstKey) || ""; } catch (e) {}
+    if (saved) voiceSel.value = saved;
   }
+
+  function speakSample(langKey) {
+    if (!("speechSynthesis" in window)) return;
+    window.speechSynthesis.cancel();
+    var u = new SpeechSynthesisUtterance(
+      langKey === "zh" ? "你好，这是译文朗读的声音。" : "Hello, this is the voice for reading translations."
+    );
+    u.lang = langKey === "zh" ? "zh-CN" : "en-US";
+    var name = voiceSel ? voiceSel.value : "";
+    var v = name ? findVoiceByName(name) : pickFemaleVoice(langKey);
+    if (v) u.voice = v;
+    window.speechSynthesis.speak(u);
+  }
+
+  if ("speechSynthesis" in window) {
+    window.speechSynthesis.onvoiceschanged = function () { loadVoices(); populateVoiceSel(); };
+    loadVoices();
+    populateVoiceSel();
+    setTimeout(function () { loadVoices(); populateVoiceSel(); }, 1000);
+    setTimeout(populateVoiceSel, 2500);
+  }
+
+  voiceSel.addEventListener("change", function () {
+    var c = langConf();
+    try { localStorage.setItem("tc_voice_" + c.dstKey, voiceSel.value); } catch (e) {}
+    speakSample(c.dstKey);
+  });
 
   function speak(text, langKey) {
     if (!("speechSynthesis" in window)) return;
@@ -452,7 +506,11 @@
     var u = new SpeechSynthesisUtterance(text);
     u.lang = langKey === "zh" ? "zh-CN" : "en-US";
     u.rate = 1;
-    var v = findVoiceByName(cachedVoice[langKey]) || pickFemaleVoice(langKey);
+    var saved = "";
+    try { saved = localStorage.getItem("tc_voice_" + langKey) || ""; } catch (e) {}
+    var v = saved ? findVoiceByName(saved) : null;
+    if (!v) v = findVoiceByName(cachedVoice[langKey]);
+    if (!v) v = pickFemaleVoice(langKey);
     if (v) u.voice = v;
     var token = ++speakToken;
     ttsSpeaking = true;
@@ -521,6 +579,7 @@
     state.direction = b.dataset.dir;
     dirSeg.querySelectorAll("button").forEach(function (x) { x.classList.toggle("on", x === b); });
     applyTags();
+    populateVoiceSel();
     finalBuffer = ""; interimText = ""; lastSn = -1;
     srcText.textContent = "点下方按钮开始说话…"; srcText.classList.add("placeholder");
     dstText.textContent = "翻译结果会显示在这里"; dstText.classList.add("placeholder");
