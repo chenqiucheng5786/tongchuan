@@ -280,6 +280,20 @@
     return i16;
   }
 
+  // ---------- 文本去重拼接 ----------
+  function mergeText(a, b) {
+    if (!a) return b;
+    if (!b) return a;
+    // b 已完整出现在 a 里：不重复追加
+    if (a.indexOf(b) !== -1) return a;
+    // 找 b 开头与 a 末尾的最大重叠，按重叠拼接
+    var max = Math.min(a.length, b.length);
+    for (var k = max; k > 0; k--) {
+      if (a.slice(-k) === b.slice(0, k)) return a + b.slice(k);
+    }
+    return a + b;
+  }
+
   // ============ 讯飞 iat 会话 ============
   var ws = null;
   var sessionActive = false;
@@ -354,13 +368,15 @@
     }
     if (!res.data || !res.data.result) return;
     var r = res.data.result;
-    if (r.sn < lastSn) { interimText = ""; lastSn = r.sn; }
-    else lastSn = r.sn;
+    // 回放帧（sn 倒退）直接忽略，避免重复拼接
+    if (r.sn < lastSn) return;
+    lastSn = r.sn;
     var text = "";
     for (var i = 0; i < r.ws.length; i++) {
       for (var j = 0; j < r.ws[i].cw.length; j++) text += r.ws[i].cw[j].w;
     }
-    if (r.pgs === "rpl") interimText = text; else interimText += text;
+    if (r.pgs === "rpl") interimText = text;
+    else interimText = mergeText(interimText, text);
     showSource(finalBuffer + interimText);
     if (state.mode === "continuous" && interimText.trim()) {
       clearTimeout(translateTimer);
@@ -394,8 +410,15 @@
   }
 
   // ============ 翻译（MyMemory） ============
+  var lastTranslatedText = "";
+  var lastTranslatedAt = 0;
+
   function translate(text, silent) {
     if (!text || !text.trim()) return;
+    var now = Date.now();
+    if (text === lastTranslatedText && (now - lastTranslatedAt) < 8000) return;
+    lastTranslatedText = text;
+    lastTranslatedAt = now;
     var c = langConf();
     var pair = (c.srcKey === "zh" ? "zh-CN" : "en") + "|" + (c.dstKey === "zh" ? "zh-CN" : "en");
     var url = "https://api.mymemory.translated.net/get?q=" + encodeURIComponent(text) + "&langpair=" + pair;
@@ -500,8 +523,15 @@
     speakSample(c.dstKey);
   });
 
+  var lastSpokeText = "";
+  var lastSpokeAt = 0;
+
   function speak(text, langKey) {
     if (!("speechSynthesis" in window)) return;
+    var now = Date.now();
+    if (text === lastSpokeText && (now - lastSpokeAt) < 6000) return;
+    lastSpokeText = text;
+    lastSpokeAt = now;
     window.speechSynthesis.cancel();
     var u = new SpeechSynthesisUtterance(text);
     u.lang = langKey === "zh" ? "zh-CN" : "en-US";
@@ -521,7 +551,7 @@
       if (state.mode === "continuous" && keepListening && !sessionActive) {
         setTimeout(function () {
           if (keepListening && !ttsSpeaking) openSession();
-        }, 300);
+        }, 800);
       }
     };
     u.onerror = function () {
