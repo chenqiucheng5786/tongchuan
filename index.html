@@ -327,6 +327,8 @@
       ws.onopen = function () {
         sessionActive = true;
         sessionFinalDone = false;
+        interimText = "";
+        lastSn = -1;
         ws.send(JSON.stringify({
           common: { app_id: XF.appid },
           business: { language: langConf().src, domain: "iat", accent: "mandarin", dwa: "wpgs" },
@@ -381,6 +383,8 @@
     if (state.mode === "continuous" && interimText.trim()) {
       clearTimeout(translateTimer);
       translateTimer = setTimeout(function () {
+        // 本句已结束时不再补翻译，避免把原文重复拼接翻译两遍
+        if (sessionFinalDone) return;
         translate(finalBuffer + interimText, true);
       }, 1000);
     }
@@ -388,8 +392,10 @@
       // 会话最后结果（同一会话只处理一次，避免重复朗读）
       if (sessionFinalDone) return;
       sessionFinalDone = true;
+      clearTimeout(translateTimer);
       if (interimText.trim()) {
         finalBuffer = interimText;
+        interimText = "";
         showSource(finalBuffer);
         translate(finalBuffer, false);
       }
