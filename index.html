@@ -15,10 +15,8 @@
     --line: #2d3748;
     --text: #eef2f7;
     --muted: #8a93a6;
-    --accent: #3b82f6;
     --accent2: #2563eb;
     --good: #22c55e;
-    --bad: #ef4444;
     --zh: #3b82f6;
     --en: #22c55e;
   }
@@ -86,7 +84,7 @@
   }
   .tools button.on { color: var(--good); border-color: var(--good); }
 
-  .status { text-align: center; font-size: 12px; color: var(--muted); margin-top: 8px; }
+  .status { text-align: center; font-size: 12px; color: var(--muted); margin-top: 8px; line-height: 1.6; }
   .status b { color: var(--good); }
 
   .foot { text-align: center; font-size: 11px; color: #55607a; margin-top: 14px; line-height: 1.5; }
@@ -128,43 +126,46 @@
     </div>
   </div>
 
-  <div class="status" id="status">引擎：浏览器语音识别 · 翻译：MyMemory</div>
+  <div class="status" id="status">语音识别：讯飞 · 翻译：MyMemory</div>
 
   <div class="foot">
     在华为手机浏览器打开后，点右上角菜单「添加到桌面」即可像 App 一样使用。<br>
-    语音识别依赖系统浏览器能力，建议用 Chrome / Edge / 华为浏览器最新版。
+    第一次点麦克风时请允许「麦克风」权限。
   </div>
 
 <script>
 (function () {
   "use strict";
-  var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+  // ============ 讯飞密钥（由你填写） ============
+  var XF = {
+    appid: "cddcaa63",
+    apiKey: "bb1434a2e057f43c1a51afa46e6bfaaa",
+    apiSecret: "ZTc3NjZkMTU1MTU2ZWI0NzNhNDMyNmU0",
+    host: "iat-api.xfyun.cn"
+  };
+
   var $ = function (id) { return document.getElementById(id); };
 
   var dirSeg = $("dirSeg"), modeSeg = $("modeSeg");
-  var srcPanel = $("srcPanel"), dstPanel = $("dstPanel");
   var srcTag = $("srcTag"), dstTag = $("dstTag");
   var srcText = $("srcText"), dstText = $("dstText");
   var micBtn = $("micBtn"), micHint = $("micHint");
   var ttsBtn = $("ttsBtn"), clearBtn = $("clearBtn"), status = $("status");
 
   var state = {
-    direction: "zh2en",   // zh2en | en2zh
-    mode: "continuous",   // continuous | push
+    direction: "zh2en",
+    mode: "continuous",
     listening: false,
     tts: true
   };
 
-  var recog = null;
-  var accumulated = "";      // 本段已确认的原文累计
-  var debounceTimer = null;
-
   // ---------- 语言配置 ----------
   function langConf() {
     if (state.direction === "zh2en") {
-      return { src: "zh-CN", dst: "en-US", srcKey: "zh", dstKey: "en" };
+      return { src: "zh_cn", dst: "en_us", srcKey: "zh", dstKey: "en" };
     }
-    return { src: "en-US", dst: "zh-CN", srcKey: "en", dstKey: "zh" };
+    return { src: "en_us", dst: "zh_cn", srcKey: "en", dstKey: "zh" };
   }
 
   function applyTags() {
@@ -175,16 +176,210 @@
     dstTag.className = "tag " + c.dstKey;
   }
 
-  // ---------- 翻译 ----------
-  function mymemoryPair(srcKey, dstKey) {
-    return (srcKey === "zh" ? "zh-CN" : "en") + "|" + (dstKey === "zh" ? "zh-CN" : "en");
+  // ============ 工具函数 ============
+  function rfc1123() {
+    return new Date().toUTCString();
+  }
+  function utf8Base64(str) {
+    return btoa(unescape(encodeURIComponent(str)));
+  }
+  function bytesToBase64(bytes) {
+    var bin = "";
+    var chunk = 0x8000;
+    for (var i = 0; i < bytes.length; i += chunk) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    }
+    return btoa(bin);
+  }
+  function hmacSha256Base64(secret, data) {
+    var enc = new TextEncoder();
+    return crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"])
+      .then(function (key) {
+        return crypto.subtle.sign("HMAC", key, enc.encode(data));
+      })
+      .then(function (sig) {
+        return bytesToBase64(new Uint8Array(sig));
+      });
   }
 
-  function translate(text) {
+  // ---------- 讯飞 iat WebSocket 鉴权 ----------
+  function buildIatUrl() {
+    var date = rfc1123();
+    var origin = "host: " + XF.host + "\ndate: " + date + "\nGET /v2/iat HTTP/1.1";
+    return hmacSha256Base64(XF.apiSecret, origin).then(function (signature) {
+      var authOrigin = 'api_key="' + XF.apiKey + '", algorithm="hmac-sha256", headers="host date request-line", signature="' + signature + '"';
+      var authorization = utf8Base64(authOrigin);
+      return "wss://" + XF.host + "/v2/iat?authorization=" + authorization +
+        "&date=" + encodeURIComponent(date) + "&host=" + XF.host;
+    });
+  }
+
+  // ============ 音频采集（重采样到 16k 16bit PCM） ============
+  var audioCtx = null, processor = null, micStream = null;
+
+  function ensureAudio(cb) {
+    if (audioCtx) {
+      if (audioCtx.state === "suspended") audioCtx.resume();
+      cb();
+      return;
+    }
+    navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
+      micStream = stream;
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      var src = audioCtx.createMediaStreamSource(stream);
+      processor = audioCtx.createScriptProcessor(4096, 1, 1);
+      processor.onaudioprocess = function (e) {
+        var data = e.inputBuffer.getChannelData(0);
+        var resampled = downsample(data, audioCtx.sampleRate, 16000);
+        var pcm = floatTo16Bit(resampled);
+        onPcm(pcm);
+      };
+      src.connect(processor);
+      processor.connect(audioCtx.destination);
+      cb();
+    }).catch(function () {
+      setStatus("未获得麦克风权限，请在浏览器设置里允许麦克风访问");
+      state.listening = false;
+      updateMicBtn();
+    });
+  }
+
+  function downsample(buf, inRate, outRate) {
+    if (inRate === outRate) return buf;
+    var ratio = inRate / outRate;
+    var len = Math.round(buf.length / ratio);
+    var out = new Float32Array(len);
+    for (var i = 0; i < len; i++) {
+      var pos = i * ratio;
+      var idx = Math.floor(pos);
+      var frac = pos - idx;
+      var a = buf[idx];
+      var b = buf[Math.min(idx + 1, buf.length - 1)];
+      out[i] = a + (b - a) * frac;
+    }
+    return out;
+  }
+
+  function floatTo16Bit(f32) {
+    var i16 = new Int16Array(f32.length);
+    for (var i = 0; i < f32.length; i++) {
+      var s = Math.max(-1, Math.min(1, f32[i]));
+      i16[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+    }
+    return i16;
+  }
+
+  // ============ 讯飞 iat 会话 ============
+  var ws = null;
+  var sessionActive = false;
+  var keepListening = false;
+  var sessionTimer = null;
+  var interimText = "";
+  var lastSn = -1;
+  var finalBuffer = "";
+  var translateTimer = null;
+
+  function onPcm(pcm) {
+    if (ws && ws.readyState === 1 && sessionActive) {
+      ws.send(JSON.stringify({
+        common: { app_id: XF.appid },
+        business: { language: langConf().src, domain: "iat", accent: "mandarin", dwa: "wpgs" },
+        data: { status: 1, format: "audio/L16;rate=16000", encoding: "raw", audio: bytesToBase64(new Uint8Array(pcm.buffer)) }
+      }));
+    }
+  }
+
+  function openSession() {
+    if (sessionActive) return;
+    buildIatUrl().then(function (url) {
+      ws = new WebSocket(url);
+      ws.binaryType = "arraybuffer";
+      ws.onopen = function () {
+        sessionActive = true;
+        ws.send(JSON.stringify({
+          common: { app_id: XF.appid },
+          business: { language: langConf().src, domain: "iat", accent: "mandarin", dwa: "wpgs" },
+          data: { status: 0, format: "audio/L16;rate=16000", encoding: "raw", audio: "" }
+        }));
+        setStatus("<b>●</b> 正在聆听…");
+        // 连续模式：60 秒强制断句重开，防止会话超时
+        if (state.mode === "continuous" && keepListening) {
+          clearTimeout(sessionTimer);
+          sessionTimer = setTimeout(function () { endSession(true); }, 60000);
+        }
+      };
+      ws.onmessage = function (e) { handleIat(e.data); };
+      ws.onerror = function () {
+        sessionActive = false;
+        if (state.listening) setStatus("连接讯飞失败，请检查网络后重试");
+      };
+      ws.onclose = function () {
+        sessionActive = false;
+        // 连续模式：会话结束（静音/超时）后自动续听
+        if (state.mode === "continuous" && keepListening) {
+          setTimeout(function () { if (keepListening) openSession(); }, 400);
+        } else if (!keepListening) {
+          state.listening = false;
+          updateMicBtn();
+        }
+      };
+    }).catch(function () {
+      setStatus("鉴权失败，请检查讯飞密钥配置");
+    });
+  }
+
+  function handleIat(raw) {
+    var res;
+    try { res = JSON.parse(raw); } catch (e) { return; }
+    if (res.code !== 0) {
+      setStatus("识别出错：" + res.code + " " + (res.message || ""));
+      return;
+    }
+    if (!res.data || !res.data.result) return;
+    var r = res.data.result;
+    if (r.sn < lastSn) { interimText = ""; lastSn = r.sn; }
+    else lastSn = r.sn;
+    var text = "";
+    for (var i = 0; i < r.ws.length; i++) {
+      for (var j = 0; j < r.ws[i].cw.length; j++) text += r.ws[i].cw[j].w;
+    }
+    if (r.pgs === "rpl") interimText = text; else interimText += text;
+    showSource(finalBuffer + interimText);
+    if (state.mode === "continuous" && interimText.trim()) {
+      clearTimeout(translateTimer);
+      translateTimer = setTimeout(function () {
+        translate(finalBuffer + interimText, true);
+      }, 1000);
+    }
+    if (res.data.status === 2) {
+      // 会话最后结果
+      if (interimText.trim()) {
+        finalBuffer = interimText;
+        showSource(finalBuffer);
+        translate(finalBuffer, false);
+      }
+    }
+  }
+
+  function endSession(sendFinal) {
+    if (ws && ws.readyState === 1) {
+      try {
+        ws.send(JSON.stringify({
+          common: { app_id: XF.appid },
+          business: { language: langConf().src, domain: "iat", accent: "mandarin", dwa: "wpgs" },
+          data: { status: 2, format: "audio/L16;rate=16000", encoding: "raw", audio: "" }
+        }));
+      } catch (e) {}
+    }
+    if (!sendFinal) keepListening = false;
+  }
+
+  // ============ 翻译（MyMemory） ============
+  function translate(text, silent) {
     if (!text || !text.trim()) return;
     var c = langConf();
-    var url = "https://api.mymemory.translated.net/get?q=" +
-      encodeURIComponent(text) + "&langpair=" + mymemoryPair(c.srcKey, c.dstKey);
+    var pair = (c.srcKey === "zh" ? "zh-CN" : "en") + "|" + (c.dstKey === "zh" ? "zh-CN" : "en");
+    var url = "https://api.mymemory.translated.net/get?q=" + encodeURIComponent(text) + "&langpair=" + pair;
     fetch(url)
       .then(function (r) { return r.json(); })
       .then(function (data) {
@@ -192,7 +387,7 @@
         if (out) {
           dstText.textContent = out;
           dstText.classList.remove("placeholder");
-          if (state.tts) speak(out, c.dst);
+          if (state.tts && !silent) speak(out, c.dstKey);
         }
       })
       .catch(function () {
@@ -200,123 +395,73 @@
       });
   }
 
-  function debouncedTranslate(text) {
-    clearTimeout(debounceTimer);
-    debounceTimer = setTimeout(function () { translate(text); }, 900);
-  }
-
-  // ---------- 语音合成 ----------
-  function speak(text, lang) {
+  // ---------- 朗读 ----------
+  function speak(text, langKey) {
     if (!("speechSynthesis" in window)) return;
     window.speechSynthesis.cancel();
     var u = new SpeechSynthesisUtterance(text);
-    u.lang = lang;
+    u.lang = langKey === "zh" ? "zh-CN" : "en-US";
     u.rate = 1;
     var voices = window.speechSynthesis.getVoices();
     for (var i = 0; i < voices.length; i++) {
-      if (voices[i].lang && voices[i].lang.toLowerCase().indexOf(lang.toLowerCase().split("-")[0]) === 0) {
+      if (voices[i].lang && voices[i].lang.toLowerCase().indexOf(langKey) === 0) {
         u.voice = voices[i]; break;
       }
     }
     window.speechSynthesis.speak(u);
   }
 
-  // ---------- 语音识别 ----------
-  function buildRecognition() {
-    var r = new SR();
-    r.lang = langConf().src;
-    r.continuous = (state.mode === "continuous");
-    r.interimResults = true;
-    r.maxAlternatives = 1;
-
-    r.onstart = function () {
-      state.listening = true;
-      micBtn.classList.add("listening");
-      micBtn.textContent = "聆听中";
-      status.innerHTML = "<b>●</b> 正在聆听…";
-    };
-
-    r.onresult = function (e) {
-      var interim = "";
-      var finalText = "";
-      for (var i = e.resultIndex; i < e.results.length; i++) {
-        var t = e.results[i][0].transcript;
-        if (e.results[i].isFinal) { finalText += t; } else { interim += t; }
-      }
-      if (finalText) {
-        accumulated += (accumulated ? " " : "") + finalText;
-        translate(accumulated);
-      }
-      var display = accumulated + (interim ? (accumulated ? " " : "") + interim : "");
-      srcText.textContent = display || "正在听…";
-      srcText.classList.remove("placeholder");
-      // 连续模式下，边听边译（用节流避免请求过频）
-      if (state.mode === "continuous" && interim) {
-        debouncedTranslate(accumulated + (accumulated ? " " : "") + interim);
-      }
-    };
-
-    r.onerror = function (e) {
-      if (e.error === "not-allowed" || e.error === "service-not-allowed") {
-        status.textContent = "未获得麦克风权限，请在浏览器设置里允许麦克风访问";
-      } else if (e.error === "no-speech") {
-        status.textContent = "没听到声音，请再试一次";
-      } else if (e.error === "network") {
-        status.textContent = "语音识别需要网络，请检查网络";
-      } else {
-        status.textContent = "识别出错：" + e.error;
-      }
-    };
-
-    r.onend = function () {
-      state.listening = false;
-      micBtn.classList.remove("listening");
-      micBtn.textContent = "开始";
-      if (state.mode === "continuous") {
-        // 连续模式若被系统自动停止，自动续听
-        if (state._autoRestart) restart();
-      } else {
-        status.textContent = "引擎：浏览器语音识别 · 翻译：MyMemory";
-      }
-    };
-
-    return r;
+  // ============ 开始 / 停止 ============
+  function startListening() {
+    if (state.listening) return;
+    state.listening = true;
+    updateMicBtn();
+    finalBuffer = "";
+    interimText = "";
+    lastSn = -1;
+    srcText.textContent = ""; srcText.classList.add("placeholder");
+    dstText.textContent = ""; dstText.classList.add("placeholder");
+    if (state.mode === "continuous") keepListening = true;
+    ensureAudio(function () {
+      openSession();
+    });
   }
 
-  function start() {
-    if (!SR) {
-      status.textContent = "当前浏览器不支持语音识别，请改用 Chrome / Edge";
-      return;
-    }
-    if (!recog) recog = buildRecognition();
-    recog.lang = langConf().src;
-    recog.continuous = (state.mode === "continuous");
+  function stopListening() {
+    keepListening = false;
     if (state.mode === "continuous") {
-      accumulated = "";
-      state._autoRestart = true;
+      // 连续模式停止：发结束帧，服务器回最终结果
+      endSession(false);
+    } else {
+      endSession(false);
+      state.listening = false;
+      updateMicBtn();
     }
-    try { recog.start(); } catch (err) { /* already started */ }
   }
 
-  function stop() {
-    if (state.mode === "continuous") state._autoRestart = false;
-    if (recog) { try { recog.stop(); } catch (err) {} }
+  function showSource(text) {
+    srcText.textContent = text || "正在听…";
+    srcText.classList.remove("placeholder");
   }
 
-  function restart() {
-    try { recog.start(); } catch (err) {}
+  function updateMicBtn() {
+    micBtn.classList.toggle("listening", state.listening);
+    micBtn.textContent = state.listening ? "聆听中" : (state.mode === "push" ? "按住说话" : "开始");
   }
 
-  // ---------- 交互 ----------
+  function setStatus(text) {
+    status.innerHTML = text;
+  }
+
+  // ============ 交互 ============
   dirSeg.addEventListener("click", function (e) {
     var b = e.target.closest("button"); if (!b) return;
     state.direction = b.dataset.dir;
     dirSeg.querySelectorAll("button").forEach(function (x) { x.classList.toggle("on", x === b); });
     applyTags();
-    if (recog) recog.lang = langConf().src;
+    finalBuffer = ""; interimText = ""; lastSn = -1;
     srcText.textContent = "点下方按钮开始说话…"; srcText.classList.add("placeholder");
     dstText.textContent = "翻译结果会显示在这里"; dstText.classList.add("placeholder");
-    accumulated = "";
   });
 
   modeSeg.addEventListener("click", function (e) {
@@ -324,34 +469,34 @@
     state.mode = b.dataset.mode;
     modeSeg.querySelectorAll("button").forEach(function (x) { x.classList.toggle("on", x === b); });
     micHint.textContent = state.mode === "continuous" ? "连续模式：点一下开始/停止" : "按住说话：长按按钮录音，松开翻译";
-    if (state.listening) stop();
+    if (state.listening) stopListening();
+    updateMicBtn();
   });
 
-  micBtn.addEventListener("pointerdown", function (e) {
-    if (state.mode === "push") { start(); }
+  micBtn.addEventListener("pointerdown", function () {
+    if (state.mode === "push") startListening();
   });
-  micBtn.addEventListener("pointerup", function (e) {
-    if (state.mode === "push") { stop(); }
+  micBtn.addEventListener("pointerup", function () {
+    if (state.mode === "push") stopListening();
   });
-  micBtn.addEventListener("pointerleave", function (e) {
-    if (state.mode === "push" && state.listening) { stop(); }
+  micBtn.addEventListener("pointerleave", function () {
+    if (state.mode === "push" && state.listening) stopListening();
   });
   micBtn.addEventListener("click", function () {
     if (state.mode !== "push") {
-      if (state.listening) stop(); else start();
+      if (state.listening) stopListening(); else startListening();
     }
   });
-  // 阻止长按在移动端触发上下文菜单
   micBtn.addEventListener("contextmenu", function (e) { e.preventDefault(); });
 
   ttsBtn.addEventListener("click", function () {
     state.tts = !state.tts;
     ttsBtn.classList.toggle("on", state.tts);
-    if (!state.tts) window.speechSynthesis && window.speechSynthesis.cancel();
+    if (!state.tts && window.speechSynthesis) window.speechSynthesis.cancel();
   });
 
   clearBtn.addEventListener("click", function () {
-    accumulated = "";
+    finalBuffer = ""; interimText = ""; lastSn = -1;
     srcText.textContent = "点下方按钮开始说话…"; srcText.classList.add("placeholder");
     dstText.textContent = "翻译结果会显示在这里"; dstText.classList.add("placeholder");
   });
