@@ -395,19 +395,35 @@
       });
   }
 
-  // ---------- 朗读 ----------
+  // ---------- 朗读（只朗读译文，优先女声） ----------
+  function pickFemaleVoice(langKey) {
+    var voices = window.speechSynthesis.getVoices();
+    if (!voices || !voices.length) return null;
+    var male = /male|男|yunxi|yunjian|yunyang|yunfeng|gang|qiang|guang|liu|zhang|dong|bo|feng|xu|long|jun|chen|ming|guo|hai|tao|peng|lei|bin|jie|kai|qi|sheng|shi|wu|yi|yong|you|yuan|ze|zhen|zhi|zong/i;
+    var female = /female|女|xiaoxiao|xiaoyi|xiaoyan|xiaobei|xiaomei|xiaona|xiaozhen|xiaowen|xiaoai|xiaoxuan|xiaolin|shanshan|tingting|yaoyao|wanwan|meijia|yating|lili|huihui|hanhan|nannan|zhixiao|samantha|victoria|karen|moira|tessa|sonia|jenny|aria|kayla|zira|susan|joanna|salli|kimberly|iva|nicole|libby|amy|emma|alice|anna|ava|ella|mia|sofia|olivia/i;
+    var prefix = langKey;
+    var neutral = null, maleFallback = null;
+    for (var i = 0; i < voices.length; i++) {
+      var v = voices[i];
+      if (!v.lang || v.lang.toLowerCase().indexOf(prefix) !== 0) continue;
+      if (female.test(v.name)) return v;
+      if (male.test(v.name)) {
+        if (!maleFallback) maleFallback = v;
+      } else if (!neutral) {
+        neutral = v;
+      }
+    }
+    return neutral || maleFallback;
+  }
+
   function speak(text, langKey) {
     if (!("speechSynthesis" in window)) return;
     window.speechSynthesis.cancel();
     var u = new SpeechSynthesisUtterance(text);
     u.lang = langKey === "zh" ? "zh-CN" : "en-US";
     u.rate = 1;
-    var voices = window.speechSynthesis.getVoices();
-    for (var i = 0; i < voices.length; i++) {
-      if (voices[i].lang && voices[i].lang.toLowerCase().indexOf(langKey) === 0) {
-        u.voice = voices[i]; break;
-      }
-    }
+    var v = pickFemaleVoice(langKey);
+    if (v) u.voice = v;
     window.speechSynthesis.speak(u);
   }
 
